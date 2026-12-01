@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
 import {
+  AlertTriangle,
   Check,
   Clock,
   FolderKanban,
   LogOut,
   RefreshCw,
+  RotateCcw,
   Shield,
+  Trash2,
   UserCheck,
   Users,
   UserX,
@@ -14,6 +17,7 @@ import {
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import AdminUserInspector from '../components/AdminUserInspector'
+import AdminDeleteUserModal from '../components/AdminDeleteUserModal'
 
 function ordinal(n) {
   const s = ['th', 'st', 'nd', 'rd']
@@ -45,6 +49,10 @@ export default function AdminDashboard() {
   const [users, setUsers] = useState([])
   const [activeTab, setActiveTab] = useState('pending')
   const [selectedUserId, setSelectedUserId] = useState(null)
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [rejectTarget, setRejectTarget] = useState(null)
+  const [rejectBusy, setRejectBusy] = useState(false)
+  const [rejectError, setRejectError] = useState('')
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState(null)
   const [error, setError] = useState('')
@@ -89,14 +97,102 @@ export default function AdminDashboard() {
     setBusyId(null)
   }
 
+  async function confirmRejectPendingUser() {
+    if (!rejectTarget) return
+    setRejectBusy(true)
+    setRejectError('')
+
+    try {
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession()
+      const token = sessionData?.session?.access_token
+
+      if (sessionErr || !token) {
+        setRejectError('Admin session expired. Please log out and sign in again.')
+        setRejectBusy(false)
+        return
+      }
+
+      const res = await fetch(
+        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/admin-delete-user`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            targetUserId: rejectTarget.id,
+            confirmMobile: String(rejectTarget.mobile_number || '').trim(),
+          }),
+        }
+      )
+
+      const payload = await res.json().catch(() => ({}))
+
+      if (!res.ok) {
+        setRejectError(payload.error || 'Failed to reject and delete user.')
+        setRejectBusy(false)
+        return
+      }
+
+      setUsers((prev) => prev.filter((u) => u.id !== rejectTarget.id))
+      setRejectBusy(false)
+      setRejectTarget(null)
+    } catch (err) {
+      setRejectError(err instanceof Error ? err.message : 'Network error while rejecting user.')
+      setRejectBusy(false)
+    }
+  }
+
+  async function rejectDeletionRequest(userId) {
+    setBusyId(userId)
+    setError('')
+
+    const { error: updateError } = await supabase
+      .from('profiles')
+      .update({
+        delete_requested: false,
+        delete_requested_at: null,
+        delete_reason: null,
+      })
+      .eq('id', userId)
+
+    if (updateError) {
+      setError(updateError.message)
+    } else {
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === userId
+            ? {
+                ...u,
+                delete_requested: false,
+                delete_requested_at: null,
+                delete_reason: null,
+              }
+            : u
+        )
+      )
+    }
+    setBusyId(null)
+  }
+
   function handleUserUpdated(updatedProfile) {
     setUsers((prev) =>
       prev.map((u) => (u.id === updatedProfile.id ? updatedProfile : u))
     )
   }
 
+  function handleUserDeleted(deletedUserId) {
+    setUsers((prev) => prev.filter((u) => u.id !== deletedUserId))
+    if (selectedUserId === deletedUserId) {
+      setSelectedUserId(null)
+    }
+  }
+
   const selectedUser = users.find((u) => u.id === selectedUserId) || null
   const pendingUsers = users.filter((u) => u.status === 'pending')
+  const deleteRequests = users.filter((u) => u.delete_requested)
   const otherUsers = users.filter((u) => u.status !== 'pending')
 
   return (
@@ -147,7 +243,7 @@ export default function AdminDashboard() {
         ) : (
           <>
             {/* Tabs */}
-            <div className="flex gap-2 border-b border-slate-800 pb-3 mb-6">
+            <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3 mb-6">
               <button
                 onClick={() => setActiveTab('pending')}
                 className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium cursor-pointer ${
@@ -166,6 +262,29 @@ export default function AdminDashboard() {
                   }`}
                 >
                   {pendingUsers.length}
+                </span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('deletions')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium cursor-pointer ${
+                  activeTab === 'deletions'
+                    ? 'bg-red-500 text-white'
+                    : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Delete Requests</span>
+                <span
+                  className={`text-xs px-1.5 py-0.5 rounded-full font-semibold ${
+                    activeTab === 'deletions'
+                      ? 'bg-white/20 text-white'
+                      : deleteRequests.length > 0
+                        ? 'bg-red-500/20 text-red-300'
+                        : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {deleteRequests.length}
                 </span>
               </button>
 
@@ -255,12 +374,74 @@ export default function AdminDashboard() {
                         </button>
 
                         <button
-                          onClick={() => updateUserStatus(u.id, 'rejected')}
+                          onClick={() => {
+                            setRejectError('')
+                            setRejectTarget(u)
+                          }}
                           disabled={busyId === u.id}
                           className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-lg bg-red-500/15 border border-red-500/30 text-red-300 font-medium px-4 py-2 text-sm hover:bg-red-500/25 disabled:opacity-50 cursor-pointer"
                         >
                           <X className="w-4 h-4" />
                           Reject
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : activeTab === 'deletions' ? (
+              deleteRequests.length === 0 ? (
+                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-8 text-center text-sm text-slate-400">
+                  No pending account deletion requests.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {deleteRequests.map((u) => (
+                    <div
+                      key={u.id}
+                      className="rounded-xl border border-red-500/30 bg-slate-900 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                    >
+                      <div className="space-y-2 text-sm">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-base font-semibold text-white">{u.full_name}</h2>
+                          <StatusBadge status={u.status} />
+                          <span className="inline-block text-xs font-medium px-2.5 py-0.5 rounded-full border bg-red-500/15 text-red-300 border-red-500/30">
+                            Deletion Requested
+                          </span>
+                        </div>
+
+                        <p className="text-slate-400 text-xs">
+                          Mobile: {u.mobile_number}
+                          {u.delete_requested_at
+                            ? ` · Requested on ${new Date(u.delete_requested_at).toLocaleString()}`
+                            : ''}
+                        </p>
+
+                        <div className="pt-1">
+                          <p className="text-xs text-slate-500 mb-0.5">Reason for deletion:</p>
+                          <p className="text-slate-200 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2">
+                            {u.delete_reason || '—'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex sm:flex-col gap-2 shrink-0">
+                        <button
+                          onClick={() => setDeleteTarget(u)}
+                          disabled={busyId === u.id}
+                          className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-lg bg-red-600 text-white font-medium px-4 py-2 text-sm hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          Approve &amp; Delete
+                        </button>
+
+                        <button
+                          onClick={() => rejectDeletionRequest(u.id)}
+                          disabled={busyId === u.id}
+                          className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-medium px-4 py-2 text-sm hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                          Reject Request
                         </button>
                       </div>
                     </div>
@@ -282,11 +463,22 @@ export default function AdminDashboard() {
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="font-semibold text-white">{u.full_name}</h2>
                         <StatusBadge status={u.status} />
+                        {u.delete_requested && (
+                          <span className="inline-block text-xs font-medium px-2.5 py-0.5 rounded-full border bg-red-500/15 text-red-300 border-red-500/30">
+                            Delete Requested
+                          </span>
+                        )}
                       </div>
                       <p className="text-slate-400">
                         {u.mobile_number} · {u.employment_status} ({u.current_activity || '—'}) ·
                         Cycle starts {ordinal(u.month_start_day)}
                       </p>
+                      {!u.delete_requested && u.delete_cancel_reason && (
+                        <p className="text-xs text-slate-400 pt-1">
+                          <span className="text-slate-500">Last cancelled delete reason:</span>{' '}
+                          {u.delete_cancel_reason}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -317,6 +509,15 @@ export default function AdminDashboard() {
                           {u.status === 'rejected' ? 'Approve' : 'Re-enable'}
                         </button>
                       )}
+
+                      <button
+                        onClick={() => setDeleteTarget(u)}
+                        disabled={busyId === u.id}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-red-600/15 border border-red-500/30 text-red-300 px-3.5 py-2 text-xs sm:text-sm hover:bg-red-600 hover:text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        Delete
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -325,6 +526,64 @@ export default function AdminDashboard() {
           </>
         )}
       </main>
+
+      {/* Reject & Permanently Delete Pending Registration Modal */}
+      {rejectTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-full bg-red-500/15 text-red-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-semibold text-white">Reject Registration Request?</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {rejectTarget.full_name} · {rejectTarget.mobile_number}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-300">
+              Rejecting will permanently delete this user&apos;s registration details and login from
+              the database. They will not appear in All Users.
+            </p>
+
+            {rejectError && (
+              <div className="rounded-lg bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+                {rejectError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={rejectBusy}
+                onClick={() => setRejectTarget(null)}
+                className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={rejectBusy}
+                onClick={confirmRejectPendingUser}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 text-white px-3.5 py-2 text-xs font-medium hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>{rejectBusy ? 'Rejecting...' : 'Reject & Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <AdminDeleteUserModal
+          user={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={handleUserDeleted}
+        />
+      )}
     </div>
   )
 }
