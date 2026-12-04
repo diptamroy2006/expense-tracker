@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   BarChart3,
   CalendarDays,
@@ -47,6 +47,28 @@ export default function UserApp() {
 
   const tracker = useTrackerData(liveProfile)
 
+  const cycleOptions = useMemo(() => {
+    const items = [
+      {
+        start: tracker.activeCycle.startDate,
+        end: tracker.activeCycle.endDate,
+        label: `${formatCycleLabel(
+          tracker.activeCycle.startDate,
+          tracker.activeCycle.endDate
+        )} (Current)`,
+      },
+      ...tracker.plans
+        .filter((p) => p.cycle_start_date !== tracker.activeCycle.startDate)
+        .map((p) => ({
+          start: p.cycle_start_date,
+          end: p.cycle_end_date,
+          label: formatCycleLabel(p.cycle_start_date, p.cycle_end_date),
+        })),
+    ]
+
+    return items.sort((a, b) => b.start.localeCompare(a.start))
+  }, [tracker.activeCycle, tracker.plans])
+
   // If user requested deletion, lock out normal dashboard immediately
   if (liveProfile?.delete_requested) {
     return (
@@ -60,24 +82,6 @@ export default function UserApp() {
       />
     )
   }
-
-  const cycleOptions = [
-    {
-      start: tracker.activeCycle.startDate,
-      end: tracker.activeCycle.endDate,
-      label: `${formatCycleLabel(
-        tracker.activeCycle.startDate,
-        tracker.activeCycle.endDate
-      )} (Current)`,
-    },
-    ...tracker.plans
-      .filter((p) => p.cycle_start_date !== tracker.activeCycle.startDate)
-      .map((p) => ({
-        start: p.cycle_start_date,
-        end: p.cycle_end_date,
-        label: formatCycleLabel(p.cycle_start_date, p.cycle_end_date),
-      })),
-  ]
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row">
@@ -193,7 +197,11 @@ export default function UserApp() {
           )}
 
           {activeTab === 'settings' ? (
-            <SettingsTab profile={liveProfile} onDeletionRequested={reloadProfile} />
+            <SettingsTab
+              profile={liveProfile}
+              tracker={tracker}
+              onDeletionRequested={reloadProfile}
+            />
           ) : tracker.loading ? (
             <div className="py-16 text-center text-sm text-slate-400">
               Loading your budget...
@@ -203,10 +211,11 @@ export default function UserApp() {
           ) : !tracker.selectedPlan ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-3">
               <p className="text-base font-medium text-slate-900">
-                No budget set for this cycle yet
+                No budget set for this month yet
               </p>
               <p className="text-sm text-slate-500">
-                Set up your Monthly Budget first so the app can calculate your daily spending cap.
+                Create your Monthly Plan first so the app can track fixed due dates, installments,
+                and your daily variable cap.
               </p>
               <button
                 onClick={() => setActiveTab('plan')}

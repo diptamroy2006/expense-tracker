@@ -1,763 +1,602 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  Clock,
+  Edit2,
   Lock,
-  Pencil,
+  Plus,
   ShieldAlert,
   Trash2,
+  TrendingUp,
+  Wallet,
   X,
+  Zap,
 } from 'lucide-react'
 import {
   EXPENSE_CATEGORIES,
-  addDays,
   canUserEditExpense,
   formatDateShort,
   formatINR,
   round2,
 } from '../lib/budgetEngine'
 
-const QUICK_AMOUNTS = [20, 50, 100, 200]
-
 export default function TodayTab({ tracker }) {
-  const {
-    todayYmd,
-    selectedPlan,
-    expenses,
-    metrics,
-    addExpense,
-    updateExpense,
-    deleteExpense,
-  } = tracker
+  const { selectedPlan, metrics, expenses, todayYmd } = tracker
 
-  const yesterdayYmd = addDays(todayYmd, -1)
-  const canLogYesterday =
-    selectedPlan &&
-    !selectedPlan.is_closed &&
-    metrics.isTodayInCycle &&
-    yesterdayYmd >= selectedPlan.cycle_start_date
-
-  // Quick Add state
-  const [expenseType, setExpenseType] = useState('regular')
-  const [expenseDate, setExpenseDate] = useState(todayYmd)
+  // Add expense form state
   const [amount, setAmount] = useState('')
-  const [category, setCategory] = useState('Food')
+  const [category, setCategory] = useState(EXPENSE_CATEGORIES[0])
   const [paymentMode, setPaymentMode] = useState('UPI')
+  const [expenseType, setExpenseType] = useState('regular')
   const [note, setNote] = useState('')
-  const [formError, setFormError] = useState('')
-  const [submitting, setSubmitting] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
 
-  // Edit / Delete state
+  // Inline edit state
   const [editingId, setEditingId] = useState(null)
-  const [editForm, setEditForm] = useState({})
-  const [confirmDeleteId, setConfirmDeleteId] = useState(null)
-  const [actionBusyId, setActionBusyId] = useState(null)
-  const [listError, setListError] = useState('')
+  const [editAmount, setEditAmount] = useState('')
+  const [editCategory, setEditCategory] = useState(EXPENSE_CATEGORIES[0])
+  const [editPaymentMode, setEditPaymentMode] = useState('UPI')
+  const [editType, setEditType] = useState('regular')
+  const [editNote, setEditNote] = useState('')
 
-  const canAddNow = selectedPlan && !selectedPlan.is_closed && metrics.isTodayInCycle
+  const [fixedBusyId, setFixedBusyId] = useState(null)
+  const [fixedErr, setFixedErr] = useState('')
 
-  function handlePresetAdd(val) {
-    const current = Number(amount || 0)
-    setAmount(String(round2(current + val)))
-  }
+  const todayExpenses = useMemo(
+    () => expenses.filter((e) => e.expense_date === todayYmd),
+    [expenses, todayYmd]
+  )
 
-  async function handleQuickAdd(e) {
+  const dueFixedItems = useMemo(
+    () => metrics.fixedStatuses.filter((f) => f.statusInfo.status === 'due'),
+    [metrics.fixedStatuses]
+  )
+
+  const canLogToday = !selectedPlan.is_closed && metrics.isTodayInCycle
+  const hasRegularExpenseToday = todayExpenses.some(
+    (e) => e.expense_type === 'regular' && !e.is_zero_spend
+  )
+
+  async function handleAddExpense(e) {
     e.preventDefault()
-    setFormError('')
+    setErr('')
 
-    const numAmount = Number(amount)
-    if (!numAmount || numAmount <= 0) {
-      setFormError('Enter an amount greater than 0.')
+    const amt = round2(Number(amount) || 0)
+    if (amt <= 0) {
+      setErr('Enter an amount greater than 0.')
       return
     }
 
-    const targetDate = canLogYesterday ? expenseDate : todayYmd
-    setSubmitting(true)
-
-    // If logging a regular expense on a day previously marked as zero-spend, remove the zero-spend marker
-    if (expenseType === 'regular') {
-      const existingZero = expenses.find(
-        (item) => item.expense_date === targetDate && item.is_zero_spend
-      )
-      if (existingZero) {
-        await deleteExpense(existingZero.id)
-      }
-    }
-
-    const res = await addExpense({
-      expenseDate: targetDate,
-      amount: numAmount,
+    setBusy(true)
+    const res = await tracker.addExpense({
+      expenseDate: todayYmd,
+      amount: amt,
       category,
       paymentMode,
       expenseType,
       isZeroSpend: false,
       note,
     })
+    setBusy(false)
 
-    setSubmitting(false)
-
-    if (res.error) {
-      setFormError(res.error)
+    if (res?.error) {
+      setErr(res.error)
       return
     }
 
     setAmount('')
     setNote('')
+    setExpenseType('regular')
   }
 
   async function handleMarkZeroSpend() {
-    setFormError('')
-    setSubmitting(true)
-    const res = await addExpense({
+    setErr('')
+    setBusy(true)
+    const res = await tracker.addExpense({
       expenseDate: todayYmd,
       isZeroSpend: true,
-      note: 'No spend today',
+      note: 'Zero spend day',
     })
-    setSubmitting(false)
-    if (res.error) setFormError(res.error)
+    setBusy(false)
+    if (res?.error) setErr(res.error)
   }
 
-  function startEditing(item) {
-    setListError('')
-    setConfirmDeleteId(null)
-    setEditingId(item.id)
-    setEditForm({
-      amount: String(item.amount),
-      category: item.category,
-      paymentMode: item.payment_mode,
-      expenseType: item.expense_type,
-      note: item.note || '',
-    })
+  function startEdit(exp) {
+    setEditingId(exp.id)
+    setEditAmount(String(exp.amount))
+    setEditCategory(exp.category || EXPENSE_CATEGORIES[0])
+    setEditPaymentMode(exp.payment_mode || 'UPI')
+    setEditType(exp.expense_type || 'regular')
+    setEditNote(exp.note || '')
   }
 
-  async function saveEdit(itemId) {
-    setListError('')
-    const numAmt = Number(editForm.amount)
-    if (!numAmt || numAmt <= 0) {
-      setListError('Edited amount must be greater than 0.')
+  async function handleSaveEdit(expId) {
+    setErr('')
+    const amt = round2(Number(editAmount) || 0)
+    if (amt <= 0) {
+      setErr('Amount must be greater than 0.')
       return
     }
-    setActionBusyId(itemId)
-    const res = await updateExpense(itemId, editForm)
-    setActionBusyId(null)
-    if (res.error) {
-      setListError(res.error)
+
+    setBusy(true)
+    const res = await tracker.updateExpense(expId, {
+      amount: amt,
+      category: editCategory,
+      paymentMode: editPaymentMode,
+      expenseType: editType,
+      note: editNote,
+    })
+    setBusy(false)
+
+    if (res?.error) {
+      setErr(res.error)
       return
     }
     setEditingId(null)
   }
 
-  async function handleConfirmDelete(itemId) {
-    setListError('')
-    setActionBusyId(itemId)
-    const res = await deleteExpense(itemId)
-    setActionBusyId(null)
-    if (res.error) {
-      setListError(res.error)
-      return
-    }
-    setConfirmDeleteId(null)
+  async function handleDeleteExpense(expId) {
+    setErr('')
+    setBusy(true)
+    const res = await tracker.deleteExpense(expId)
+    setBusy(false)
+    if (res?.error) setErr(res.error)
   }
 
-  // Daily progress color logic (<75% green, 75-100% amber, >100% red)
-  const capPct =
-    metrics.todayCap > 0
-      ? Math.round((metrics.spentToday / metrics.todayCap) * 100)
-      : metrics.spentToday > 0
-        ? 100
-        : 0
-
-  const barColor =
-    metrics.isOverMonthlyPool || capPct > 100
-      ? 'bg-red-500'
-      : capPct >= 75
-        ? 'bg-amber-500'
-        : 'bg-emerald-500'
-
-  const remainingColor =
-    metrics.isOverMonthlyPool || metrics.todayRemaining < 0
-      ? 'text-red-600'
-      : capPct >= 75
-        ? 'text-amber-600'
-        : 'text-emerald-700'
-
-  // Split log into Editable (Today & Yesterday) vs Locked (Older)
-  const recentWindowItems = expenses.filter((item) =>
-    canUserEditExpense(item.expense_date, todayYmd)
-  )
-  const olderItems = expenses.filter(
-    (item) => !canUserEditExpense(item.expense_date, todayYmd)
-  )
+  async function handlePayDueFixed(item) {
+    setFixedErr('')
+    setFixedBusyId(item.id)
+    const res = await tracker.toggleFixedExpensePaid(item)
+    setFixedBusyId(null)
+    if (res?.error) setFixedErr(res.error)
+  }
 
   return (
-    <div className="space-y-5">
-      {/* Over-budget alert */}
-      {metrics.isOverMonthlyPool && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-start gap-2.5">
-          <AlertTriangle className="w-5 h-5 shrink-0 text-red-600 mt-0.5" />
-          <div>
-            <p className="font-semibold">
-              Over monthly spendable pool by {formatINR(metrics.monthlyOverspend)}
-            </p>
-            <p className="text-xs text-red-700 mt-0.5">
-              You can still log expenses. Up to 50% of your Emergency Vault will automatically
-              rescue this deficit at cycle end.
-            </p>
-          </div>
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900">Today · {formatDateShort(todayYmd)}</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Variable window: {formatDateShort(metrics.variableStartDate)} –{' '}
+            {formatDateShort(metrics.variableEndDate)} ({metrics.daysRemainingIncludingToday} day
+            {metrics.daysRemainingIncludingToday === 1 ? '' : 's'} left)
+          </p>
         </div>
-      )}
 
-      {/* Past cycle notice */}
-      {!canAddNow && (
-        <div className="rounded-xl border border-slate-200 bg-slate-100 px-4 py-3 text-sm text-slate-700 flex items-center gap-2">
-          <Lock className="w-4 h-4 shrink-0 text-slate-500" />
-          <span>
-            You are viewing a past or closed cycle. Switch back to your current cycle in the top
-            bar to log today&apos;s expenses.
+        {!metrics.isLegacy && metrics.remainingToReceive > 0 && (
+          <span className="text-xs font-medium px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+            Received {formatINR(metrics.totalReceived)} / {formatINR(metrics.baseBudget)} ·{' '}
+            {formatINR(metrics.remainingToReceive)} pending
           </span>
-        </div>
-      )}
+        )}
+      </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* LEFT COLUMN: Daily Gauge + Quick Add */}
-        <div className="lg:col-span-5 space-y-5">
-          {/* Today's Allowance Gauge */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 tabular-nums">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                  Today · {formatDateShort(todayYmd)}
-                </p>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Day {metrics.daysElapsed} of {metrics.totalCycleDays} ·{' '}
-                  <strong>{metrics.daysRemainingIncludingToday}</strong>{' '}
-                  {metrics.daysRemainingIncludingToday === 1 ? 'day' : 'days'} left in cycle
-                </p>
-              </div>
-              <span className="text-xs font-medium bg-slate-100 text-slate-700 px-2.5 py-1 rounded-full">
-                Cap {formatINR(metrics.todayCap)}
-              </span>
-            </div>
+      {/* Top 3 Metric Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Card 1: Today's Cap */}
+        <div className="bg-slate-900 text-white rounded-2xl p-5 space-y-3">
+          <div className="flex items-center justify-between text-xs text-slate-300">
+            <span className="inline-flex items-center gap-1.5">
+              <Zap className="w-3.5 h-3.5 text-amber-400" />
+              Today&apos;s Spendable Cap
+            </span>
+            <span>Plan: {formatINR(metrics.plannedDailyCap)}/day</span>
+          </div>
 
-            <div>
-              <p className="text-xs text-slate-500">Remaining Today</p>
-              <p className={`text-3xl font-bold mt-0.5 ${remainingColor}`}>
-                {formatINR(metrics.todayRemaining)}
-              </p>
-            </div>
+          <div>
+            <p className="text-3xl font-bold tracking-tight">{formatINR(metrics.todayCap)}</p>
+            <p
+              className={`text-xs mt-1 ${
+                metrics.todayRemaining < 0 ? 'text-red-300' : 'text-emerald-300'
+              }`}
+            >
+              {!metrics.isTodayInVariable
+                ? 'Today is outside your Variable date window'
+                : metrics.todayRemaining >= 0
+                  ? `${formatINR(metrics.todayRemaining)} left for today`
+                  : `Over today's cap by ${formatINR(Math.abs(metrics.todayRemaining))}`}
+            </p>
+          </div>
 
-            <div className="space-y-1.5">
-              <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all ${barColor}`}
-                  style={{ width: `${Math.min(100, Math.max(0, capPct))}%` }}
-                />
-              </div>
-              <div className="flex justify-between text-xs text-slate-500">
-                <span>Spent today: {formatINR(metrics.spentToday)}</span>
-                <span>{capPct}% of cap</span>
-              </div>
-            </div>
-
+          <div className="pt-2 border-t border-slate-800 flex justify-between text-xs text-slate-300">
+            <span>Spent today: {formatINR(metrics.spentToday)}</span>
             {metrics.emergencySpentToday > 0 && (
-              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
-                Emergency spent today: <strong>{formatINR(metrics.emergencySpentToday)}</strong>{' '}
-                (deducted from Emergency Vault, not today&apos;s cap)
-              </p>
+              <span className="text-amber-300">Emg: {formatINR(metrics.emergencySpentToday)}</span>
             )}
+          </div>
+        </div>
 
-            {/* Zero Spend Day button / status */}
-            {canAddNow && metrics.spentToday === 0 && (
-              metrics.hasZeroSpendToday ? (
-                <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Marked as a ₹0 Spend Day</span>
-                </div>
+        {/* Card 2: Variable Cash & Runway */}
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+              Variable Cash-in-Hand
+            </span>
+            <span>Funded: {formatINR(metrics.variableAvailableCash)}</span>
+          </div>
+
+          <div>
+            <p
+              className={`text-2xl font-bold ${
+                metrics.variableRemainingCash < 0 ? 'text-red-600' : 'text-slate-900'
+              }`}
+            >
+              {formatINR(metrics.variableRemainingCash)}
+            </p>
+            <p className="text-xs text-slate-600 mt-1">
+              {metrics.variableRemainingCash < 0 ? (
+                <span className="text-red-600 font-medium">
+                  Overspent by {formatINR(metrics.monthlyOverspend)}
+                </span>
+              ) : metrics.runwayDays > 0 ? (
+                <>
+                  Runway: <strong>~{metrics.runwayDays} days</strong>
+                  {metrics.runwayUntilDate
+                    ? ` (until ${formatDateShort(metrics.runwayUntilDate)})`
+                    : ''}
+                </>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleMarkZeroSpend}
-                  disabled={submitting}
-                  className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
-                >
-                  Mark Today as ₹0 Spend Day
-                </button>
-              )
+                'No Variable cash left — add an installment'
+              )}
+            </p>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 flex justify-between text-xs text-slate-500">
+            <span>Spent so far: {formatINR(metrics.totalRegularSpent)}</span>
+            <span>Plan pool: {formatINR(metrics.plannedVariablePool)}</span>
+          </div>
+        </div>
+
+        {/* Card 3: Fixed Quota & Emergency Vault */}
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+              <Wallet className="w-3.5 h-3.5 text-slate-700" />
+              Fixed &amp; Emergency
+            </span>
+            {metrics.overdueFixedCount > 0 ? (
+              <span className="text-red-600 font-semibold">{metrics.overdueFixedCount} Due</span>
+            ) : (
+              <span className="text-emerald-600 font-medium">No overdue bills</span>
             )}
           </div>
 
-          {/* Quick Add Expense Form */}
-          {canAddNow && (
-            <form
-              onSubmit={handleQuickAdd}
-              className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-semibold text-slate-900">Quick Add Expense</h3>
-
-                {/* Regular vs Emergency Switch */}
-                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs font-medium">
-                  <button
-                    type="button"
-                    onClick={() => setExpenseType('regular')}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                      expenseType === 'regular'
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Regular
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExpenseType('emergency')}
-                    className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                      expenseType === 'emergency'
-                        ? 'bg-amber-600 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Emergency
-                  </button>
-                </div>
-              </div>
-
-              {expenseType === 'emergency' && (
-                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 flex items-center gap-1.5">
-                  <ShieldAlert className="w-4 h-4 shrink-0" />
-                  Deducts from Emergency Vault ({formatINR(metrics.rawEmergencyBalance)} available).
-                </p>
-              )}
-
-              {formError && (
-                <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
-                  {formError}
-                </div>
-              )}
-
-              {/* Amount + Quick Presets */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-600">Amount (₹)</label>
-                  {canLogYesterday && (
-                    <div className="inline-flex rounded-md border border-slate-200 text-[11px] overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => setExpenseDate(todayYmd)}
-                        className={`px-2 py-0.5 cursor-pointer ${
-                          expenseDate === todayYmd
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-white text-slate-600'
-                        }`}
-                      >
-                        Today
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setExpenseDate(yesterdayYmd)}
-                        className={`px-2 py-0.5 cursor-pointer ${
-                          expenseDate === yesterdayYmd
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-white text-slate-600'
-                        }`}
-                      >
-                        Yesterday
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  required
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="0"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-xl font-semibold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900"
-                />
-
-                <div className="flex flex-wrap gap-1.5">
-                  {QUICK_AMOUNTS.map((val) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => handlePresetAdd(val)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 tabular-nums cursor-pointer"
-                    >
-                      +₹{val}
-                    </button>
-                  ))}
-                  {amount && (
-                    <button
-                      type="button"
-                      onClick={() => setAmount('')}
-                      className="px-2.5 py-1 rounded-lg text-xs text-slate-400 hover:text-slate-700 cursor-pointer"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Category Chips */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-600">Category</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {EXPENSE_CATEGORIES.map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setCategory(cat)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
-                        category === cat
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Payment Mode & Note */}
-              <div className="grid grid-cols-3 gap-2">
-                <div className="flex rounded-lg border border-slate-200 overflow-hidden text-xs font-medium">
-                  {['UPI', 'Cash'].map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setPaymentMode(mode)}
-                      className={`flex-1 py-2 cursor-pointer ${
-                        paymentMode === mode
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-white text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      {mode}
-                    </button>
-                  ))}
-                </div>
-
-                <input
-                  type="text"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="Optional note..."
-                  className="col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className={`w-full rounded-xl py-2.5 text-sm font-medium text-white disabled:opacity-50 cursor-pointer ${
-                  expenseType === 'emergency'
-                    ? 'bg-amber-600 hover:bg-amber-700'
-                    : 'bg-slate-900 hover:bg-slate-800'
-                }`}
-              >
-                {submitting
-                  ? 'Saving...'
-                  : expenseType === 'emergency'
-                    ? 'Log Emergency Expense'
-                    : 'Add Expense'}
-              </button>
-            </form>
-          )}
-        </div>
-
-        {/* RIGHT COLUMN: Mini Pool Strip + Expense Feed */}
-        <div className="lg:col-span-7 space-y-5">
-          {/* Quick Context Strip */}
-          <div className="grid grid-cols-2 gap-3 tabular-nums">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs text-slate-500">Remaining Monthly Pool</p>
-              <p
-                className={`text-lg sm:text-xl font-semibold mt-0.5 ${
-                  metrics.remainingPool < 0 ? 'text-red-600' : 'text-slate-900'
-                }`}
-              >
-                {formatINR(metrics.remainingPool)}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="rounded-xl bg-slate-50 border border-slate-100 p-2.5">
+              <p className="text-[11px] text-slate-500">Fixed Cash Ready</p>
+              <p className="text-base font-bold text-slate-900 mt-0.5">
+                {formatINR(metrics.fixedRemainingCash)}
               </p>
-              <p className="text-xs text-slate-400">of {formatINR(metrics.spendablePool)}</p>
+              <p className="text-[11px] text-slate-400">
+                Paid {formatINR(metrics.fixedPaidTotal)} / {formatINR(metrics.totalFixed)}
+              </p>
             </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs text-slate-500">Emergency Vault</p>
-              <p className="text-lg sm:text-xl font-semibold text-amber-700 mt-0.5">
+            <div className="rounded-xl bg-amber-50 border border-amber-100 p-2.5">
+              <p className="text-[11px] text-amber-800">Emergency Vault</p>
+              <p className="text-base font-bold text-amber-950 mt-0.5">
                 {formatINR(metrics.rawEmergencyBalance)}
               </p>
-              <p className="text-xs text-slate-400">
-                Used {formatINR(metrics.totalEmergencySpent)}
+              <p className="text-[11px] text-amber-700">
+                Target {formatINR(metrics.initialEmergencyReserve)}
               </p>
             </div>
           </div>
+        </div>
+      </div>
 
-          {listError && (
-            <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-700">
-              {listError}
+      {/* Due / Overdue Fixed Expenses Alert */}
+      {dueFixedItems.length > 0 && (
+        <div className="bg-red-50 border border-red-200 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center gap-2 text-red-800 font-semibold text-sm">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>Fixed Expenses Due ({dueFixedItems.length})</span>
+          </div>
+
+          {fixedErr && (
+            <div className="rounded-lg bg-white border border-red-200 px-3 py-2 text-xs text-red-700">
+              {fixedErr}
             </div>
           )}
 
-          {/* Editable Window List (Today & Yesterday) */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-slate-900">
-                Today &amp; Yesterday ({recentWindowItems.length})
-              </h3>
-              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                <Clock className="w-3.5 h-3.5" /> Editable until next day 11:59 PM
-              </span>
+          <div className="space-y-2">
+            {dueFixedItems.map((item) => {
+              const info = item.statusInfo
+              return (
+                <div
+                  key={item.id}
+                  className="bg-white rounded-xl border border-red-200 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="font-medium text-slate-900">{item.title}</span>
+                      <span className="font-semibold text-slate-900">{formatINR(item.amount)}</span>
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-red-100 text-red-700">
+                        {info.label}
+                      </span>
+                    </div>
+                    {!info.canToggle && (
+                      <p className="text-[11px] text-red-600 mt-0.5">
+                        Fixed cash available: {formatINR(metrics.fixedRemainingCash)} — add an
+                        installment or transfer from Variable in Settings.
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={fixedBusyId === item.id || !info.canToggle || selectedPlan.is_closed}
+                    onClick={() => handlePayDueFixed(item)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 text-white px-3 py-1.5 text-xs font-medium hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{fixedBusyId === item.id ? 'Updating...' : 'Mark Paid'}</span>
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Quick Add Expense Form */}
+      {canLogToday ? (
+        <form
+          onSubmit={handleAddExpense}
+          className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold text-slate-900 text-sm">Log Expense for Today</h3>
+
+            {!hasRegularExpenseToday && !metrics.hasZeroSpendToday && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleMarkZeroSpend}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg hover:bg-emerald-100 cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Mark Zero Spend Today</span>
+              </button>
+            )}
+          </div>
+
+          {err && (
+            <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+              {err}
             </div>
+          )}
 
-            {recentWindowItems.length === 0 ? (
-              <p className="text-sm text-slate-400 py-4 text-center">
-                No entries recorded for today or yesterday yet.
-              </p>
-            ) : (
-              <ul className="divide-y divide-slate-100">
-                {recentWindowItems.map((item) => {
-                  const isEditing = editingId === item.id
-                  const isConfirmingDelete = confirmDeleteId === item.id
-                  const isToday = item.expense_date === todayYmd
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <input
+              type="number"
+              min="0.01"
+              step="0.01"
+              required
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="Amount (₹)"
+              className="sm:col-span-3 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+            />
 
-                  if (isEditing) {
-                    return (
-                      <li key={item.id} className="py-3 space-y-2.5">
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0.01"
-                            value={editForm.amount}
-                            onChange={(e) =>
-                              setEditForm((prev) => ({ ...prev, amount: e.target.value }))
-                            }
-                            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-semibold tabular-nums"
-                          />
-                          <select
-                            value={editForm.category}
-                            onChange={(e) =>
-                              setEditForm((prev) => ({ ...prev, category: e.target.value }))
-                            }
-                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-                          >
-                            {EXPENSE_CATEGORIES.map((c) => (
-                              <option key={c} value={c}>
-                                {c}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            value={editForm.paymentMode}
-                            onChange={(e) =>
-                              setEditForm((prev) => ({ ...prev, paymentMode: e.target.value }))
-                            }
-                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-                          >
-                            <option value="UPI">UPI</option>
-                            <option value="Cash">Cash</option>
-                          </select>
-                        </div>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="sm:col-span-3 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 bg-white"
+            >
+              {EXPENSE_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <select
-                            value={editForm.expenseType}
-                            onChange={(e) =>
-                              setEditForm((prev) => ({ ...prev, expenseType: e.target.value }))
-                            }
-                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-                          >
-                            <option value="regular">Regular Pool</option>
-                            <option value="emergency">Emergency Vault</option>
-                          </select>
-                          <input
-                            type="text"
-                            value={editForm.note}
-                            onChange={(e) =>
-                              setEditForm((prev) => ({ ...prev, note: e.target.value }))
-                            }
-                            placeholder="Note"
-                            className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-                          />
-                        </div>
+            <select
+              value={paymentMode}
+              onChange={(e) => setPaymentMode(e.target.value)}
+              className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 bg-white"
+            >
+              <option value="UPI">UPI</option>
+              <option value="Cash">Cash</option>
+            </select>
 
-                        <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditingId(null)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" /> Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={actionBusyId === item.id}
-                            onClick={() => saveEdit(item.id)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-                          >
-                            <Check className="w-3.5 h-3.5" /> Save
-                          </button>
-                        </div>
-                      </li>
-                    )
-                  }
+            <select
+              value={expenseType}
+              onChange={(e) => setExpenseType(e.target.value)}
+              className="sm:col-span-4 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 bg-white"
+            >
+              <option value="regular">Variable Pool (Regular)</option>
+              <option value="emergency">Emergency Vault</option>
+            </select>
+          </div>
 
-                  return (
-                    <li
-                      key={item.id}
-                      className="py-3 flex items-start justify-between gap-3 text-sm"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-slate-900">
-                            {item.is_zero_spend ? '₹0 Spend Day' : item.category}
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Short note (optional, e.g. Dinner, Auto fare)"
+              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 text-white px-5 py-2 text-sm font-medium hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{busy ? 'Saving...' : 'Add Expense'}</span>
+            </button>
+          </div>
+
+          {expenseType === 'emergency' && (
+            <p className="text-xs text-amber-700 flex items-center gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              This will be deducted from your Emergency Vault (current balance:{' '}
+              {formatINR(metrics.rawEmergencyBalance)}).
+            </p>
+          )}
+        </form>
+      ) : (
+        <div className="bg-slate-100 border border-slate-200 rounded-2xl p-4 text-xs text-slate-600">
+          {selectedPlan.is_closed
+            ? 'This month is closed. Switch to your active month from the top bar to log expenses.'
+            : 'Today is not inside the selected month. Switch to the current month to log today’s expenses.'}
+        </div>
+      )}
+
+      {/* Today's Logged Entries */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+        <h3 className="font-semibold text-slate-900 text-sm">
+          Today&apos;s Entries ({todayExpenses.length})
+        </h3>
+
+        {todayExpenses.length === 0 ? (
+          <p className="text-xs text-slate-500 py-3">No expenses logged for today yet.</p>
+        ) : (
+          <div className="space-y-2">
+            {todayExpenses.map((exp) => {
+              const editable = !selectedPlan.is_closed && canUserEditExpense(exp.expense_date, todayYmd)
+
+              if (editingId === exp.id) {
+                return (
+                  <div
+                    key={exp.id}
+                    className="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-2"
+                  >
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={editAmount}
+                        onChange={(e) => setEditAmount(e.target.value)}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                      />
+                      <select
+                        value={editCategory}
+                        onChange={(e) => setEditCategory(e.target.value)}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                      >
+                        {EXPENSE_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={editPaymentMode}
+                        onChange={(e) => setEditPaymentMode(e.target.value)}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                      >
+                        <option value="UPI">UPI</option>
+                        <option value="Cash">Cash</option>
+                      </select>
+                      <select
+                        value={editType}
+                        onChange={(e) => setEditType(e.target.value)}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                      >
+                        <option value="regular">Regular</option>
+                        <option value="emergency">Emergency</option>
+                      </select>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={editNote}
+                        onChange={(e) => setEditNote(e.target.value)}
+                        placeholder="Note"
+                        className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleSaveEdit(exp.id)}
+                        className="p-2 rounded-lg bg-slate-900 text-white cursor-pointer"
+                        title="Save"
+                      >
+                        <Check className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        className="p-2 rounded-lg border border-slate-300 bg-white text-slate-600 cursor-pointer"
+                        title="Cancel"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )
+              }
+
+              return (
+                <div
+                  key={exp.id}
+                  className="rounded-xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      {exp.is_zero_spend ? (
+                        <span className="font-medium text-emerald-700">Zero Spend Day</span>
+                      ) : (
+                        <>
+                          <span className="font-semibold text-slate-900">
+                            {formatINR(exp.amount)}
                           </span>
-                          {item.expense_type === 'emergency' && (
-                            <span className="text-[10px] font-semibold uppercase bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                          <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                            {exp.category}
+                          </span>
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                            {exp.payment_mode}
+                          </span>
+                          {exp.expense_type === 'emergency' && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">
                               Emergency
                             </span>
                           )}
-                          {!item.is_zero_spend && (
-                            <span className="text-[10px] font-medium bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
-                              {item.payment_mode}
-                            </span>
-                          )}
-                          {item.edited_by_admin && (
-                            <span className="text-[10px] font-medium bg-indigo-50 text-indigo-700 px-1.5 py-0.5 rounded">
-                              Edited by Admin
-                            </span>
-                          )}
-                        </div>
-
-                        {item.note && (
-                          <p className="text-xs text-slate-600 mt-0.5 truncate">{item.note}</p>
-                        )}
-
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          {isToday
-                            ? 'Today · Editable until tomorrow 11:59 PM'
-                            : 'Yesterday · Locks tonight 11:59 PM'}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span
-                          className={`font-semibold tabular-nums ${
-                            item.expense_type === 'emergency'
-                              ? 'text-amber-700'
-                              : item.is_zero_spend
-                                ? 'text-emerald-700'
-                                : 'text-slate-900'
-                          }`}
-                        >
-                          {formatINR(item.amount)}
-                        </span>
-
-                        {isConfirmingDelete ? (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={actionBusyId === item.id}
-                              onClick={() => handleConfirmDelete(item.id)}
-                              className="px-2 py-1 rounded bg-red-600 text-white text-[11px] font-medium hover:bg-red-700 cursor-pointer"
-                            >
-                              Delete
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="px-2 py-1 rounded bg-slate-100 text-slate-600 text-[11px] font-medium cursor-pointer"
-                            >
-                              No
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-1">
-                            {!item.is_zero_spend && !item.edited_by_admin && (
-                              <button
-                                type="button"
-                                onClick={() => startEditing(item)}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
-                                title="Edit"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingId(null)
-                                setConfirmDeleteId(item.id)
-                              }}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
-                              title="Delete"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </div>
-
-          {/* Earlier Locked Entries in this Cycle */}
-          {olderItems.length > 0 && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-slate-900">
-                  Earlier This Cycle ({olderItems.length})
-                </h3>
-                <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
-                  <Lock className="w-3 h-3" /> Read-only
-                </span>
-              </div>
-
-              <ul className="divide-y divide-slate-100">
-                {olderItems.slice(0, 15).map((item) => (
-                  <li
-                    key={item.id}
-                    className="py-2.5 flex items-center justify-between gap-3 text-sm"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium text-slate-800">
-                          {item.is_zero_spend ? '₹0 Spend Day' : item.category}
-                        </span>
-                        {item.expense_type === 'emergency' && (
-                          <span className="text-[10px] font-semibold uppercase bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
-                            Emergency
-                          </span>
-                        )}
-                        {!item.is_zero_spend && (
-                          <span className="text-[10px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">
-                            {item.payment_mode}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-400 truncate">
-                        {formatDateShort(item.expense_date)}
-                        {item.note ? ` · ${item.note}` : ''}
-                      </p>
+                        </>
+                      )}
                     </div>
-                    <span className="font-semibold text-slate-700 tabular-nums shrink-0">
-                      {formatINR(item.amount)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
+                    {exp.note && <p className="text-xs text-slate-500 mt-0.5 truncate">{exp.note}</p>}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {editable ? (
+                      <>
+                        {!exp.is_zero_spend && (
+                          <button
+                            type="button"
+                            onClick={() => startEdit(exp)}
+                            className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                            title="Edit"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteExpense(exp.id)}
+                          className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                          title="Delete"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-slate-400 p-1.5" title="Locked">
+                        <Lock className="w-3.5 h-3.5" />
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
     </div>
   )

@@ -4,12 +4,6 @@ import { useAuth } from '../context/AuthContext'
 
 const EMPLOYMENT_OPTIONS = ['Student', 'Employed', 'Self-employed', 'Others']
 
-function ordinal(n) {
-  const s = ['th', 'st', 'nd', 'rd']
-  const v = n % 100
-  return n + (s[(v - 20) % 10] || s[v] || s[0])
-}
-
 export default function Register() {
   const { register } = useAuth()
   const [form, setForm] = useState({
@@ -43,12 +37,6 @@ export default function Register() {
     }
     setSubmitted(true)
   }
-
-  const startDayNum = Number(form.monthStartDay)
-  const cycleHint =
-    startDayNum === 1
-      ? 'Monthly cycle: 1st to the last day of each month.'
-      : `Monthly cycle: ${ordinal(startDayNum)} of a month to ${ordinal(startDayNum - 1)} of the next month.`
 
   if (submitted) {
     return (
@@ -149,36 +137,17 @@ export default function Register() {
 
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">
-                Month Starting Day
+                What are you doing now?
               </label>
-              <select
-                value={form.monthStartDay}
-                onChange={(e) => updateField('monthStartDay', e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
-              >
-                {Array.from({ length: 28 }, (_, i) => i + 1).map((day) => (
-                  <option key={day} value={day}>
-                    {ordinal(day)} of every month
-                  </option>
-                ))}
-              </select>
+              <input
+                type="text"
+                value={form.currentActivity}
+                onChange={(e) => updateField('currentActivity', e.target.value)}
+                placeholder="e.g., BCA 3rd year student, Developer"
+                required
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
             </div>
-          </div>
-
-          <p className="text-xs text-slate-500 -mt-2">{cycleHint}</p>
-
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              What are you doing now?
-            </label>
-            <input
-              type="text"
-              value={form.currentActivity}
-              onChange={(e) => updateField('currentActivity', e.target.value)}
-              placeholder="e.g., BCA 3rd year student, Software Developer, etc."
-              required
-              className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
-            />
           </div>
 
           <div>
