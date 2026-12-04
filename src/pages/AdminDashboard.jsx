@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
+import { createClient } from '@supabase/supabase-js'
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   Clock,
   FolderKanban,
+  KeyRound,
   LogOut,
   RefreshCw,
   RotateCcw,
@@ -57,6 +60,15 @@ export default function AdminDashboard() {
   const [busyId, setBusyId] = useState(null)
   const [error, setError] = useState('')
 
+  // Admin Change Password modal state
+  const [pwModalOpen, setPwModalOpen] = useState(false)
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [pwBusy, setPwBusy] = useState(false)
+  const [pwError, setPwError] = useState('')
+  const [pwSuccess, setPwSuccess] = useState('')
+
   async function loadUsers() {
     setLoading(true)
     setError('')
@@ -77,6 +89,88 @@ export default function AdminDashboard() {
   useEffect(() => {
     loadUsers()
   }, [])
+
+  function openPasswordModal() {
+    setCurrentPassword('')
+    setNewPassword('')
+    setConfirmPassword('')
+    setPwError('')
+    setPwSuccess('')
+    setPwModalOpen(true)
+  }
+
+  async function handleAdminPasswordChange(e) {
+    e.preventDefault()
+    setPwError('')
+    setPwSuccess('')
+
+    if (!currentPassword) {
+      setPwError('Enter your current password.')
+      return
+    }
+    if (newPassword.length < 6) {
+      setPwError('New password must be at least 6 characters.')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError('New password and confirm password do not match.')
+      return
+    }
+    if (newPassword === currentPassword) {
+      setPwError('New password must be different from your current password.')
+      return
+    }
+
+    setPwBusy(true)
+
+    const { data: userData, error: userErr } = await supabase.auth.getUser()
+    const email = userData?.user?.email
+
+    if (userErr || !email) {
+      setPwBusy(false)
+      setPwError('Session error. Please log out and sign in again.')
+      return
+    }
+
+    const verifyClient = createClient(
+      import.meta.env.VITE_SUPABASE_URL,
+      import.meta.env.VITE_SUPABASE_ANON_KEY,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      }
+    )
+
+    const { error: verifyErr } = await verifyClient.auth.signInWithPassword({
+      email,
+      password: currentPassword,
+    })
+
+    if (verifyErr) {
+      setPwBusy(false)
+      setPwError('Current password is incorrect.')
+      return
+    }
+
+    const { error: updateErr } = await supabase.auth.updateUser({
+      password: newPassword,
+    })
+
+    setPwBusy(false)
+
+    if (updateErr) {
+      setPwError(updateErr.message)
+      return
+    }
+
+    setCurrentPassword('')
+    setNewPassword('')
+    setConfirmPassword('')
+    setPwSuccess('Admin password updated successfully.')
+  }
 
   async function updateUserStatus(userId, newStatus) {
     setBusyId(userId)
@@ -221,6 +315,15 @@ export default function AdminDashboard() {
                 <span className="hidden sm:inline">Refresh</span>
               </button>
             )}
+
+            <button
+              onClick={openPasswordModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs sm:text-sm text-slate-200 hover:bg-slate-800 cursor-pointer"
+              title="Change Admin Password"
+            >
+              <KeyRound className="w-4 h-4 text-amber-400" />
+              <span className="hidden sm:inline">Password</span>
+            </button>
 
             <button
               onClick={logout}
@@ -526,6 +629,104 @@ export default function AdminDashboard() {
           </>
         )}
       </main>
+
+      {/* Change Admin Password Modal */}
+      {pwModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-amber-400" />
+                <h3 className="font-semibold text-white">Change Admin Password</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPwModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {pwError && (
+              <div className="rounded-lg bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+                {pwError}
+              </div>
+            )}
+
+            {pwSuccess && (
+              <div className="rounded-lg bg-emerald-500/15 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-300 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{pwSuccess}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleAdminPasswordChange} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">
+                  Current Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Enter current password"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">
+                  New Password
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Min 6 characters"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">
+                  Confirm New Password
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  required
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter new password"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={pwBusy}
+                  onClick={() => setPwModalOpen(false)}
+                  className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={pwBusy}
+                  className="rounded-lg bg-amber-400 text-slate-950 px-4 py-2 text-xs font-semibold hover:bg-amber-300 disabled:opacity-50 cursor-pointer"
+                >
+                  {pwBusy ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Reject & Permanently Delete Pending Registration Modal */}
       {rejectTarget && (
